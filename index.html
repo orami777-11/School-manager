@@ -1898,5 +1898,399 @@ window.FB={school:showSchool,open:(c,own)=>openClass(c,own?true:U.role==='admin'
   setTimeout(fixLogos, 1200);
 })();
     </script>
+    <script>
+(function () {
+  if (window.__schoolUpgradePackV2) return;
+  window.__schoolUpgradePackV2 = true;
+
+  // =========================
+  // 1. ניווט חכם ("ללכת אחורה")
+  // =========================
+  if (!location.hash) {
+    history.replaceState({ smDepth: 0 }, '', '#home');
+  }
+
+  function closeOpenModals() {
+    let closed = false;
+    const socialModal = document.getElementById('sm-social-modal');
+    if (socialModal && socialModal.style.display !== 'none') {
+      socialModal.style.display = 'none';
+      closed = true;
+    }
+    document.querySelectorAll('.modal.show, .modal.active, .modal.open, [data-modal-open="true"]').forEach(el => {
+      el.classList.remove('show', 'active', 'open');
+      if (el.getAttribute('data-modal-open') === 'true') {
+        el.setAttribute('data-modal-open', 'false');
+      }
+      closed = true;
+    });
+    return closed;
+  }
+
+  function pushAppStep(tag) {
+    try {
+      const nextDepth = (history.state && history.state.smDepth ? history.state.smDepth : 0) + 1;
+      history.pushState({ smDepth: nextDepth, tag }, '', '#step-' + tag);
+    } catch (_) {}
+  }
+
+  window.addEventListener('popstate', function () {
+    const handled = closeOpenModals();
+    if (!handled && location.hash === '') {
+      history.replaceState({ smDepth: 0 }, '', '#home');
+    }
+  });
+
+  const backBtn = document.createElement('button');
+  backBtn.id = 'sm-back-btn';
+  backBtn.type = 'button';
+  backBtn.textContent = '← חזור';
+  backBtn.style.cssText = [
+    'position:fixed', 'top:12px', 'left:12px', 'z-index:9998',
+    'background:#fff', 'color:#0f172a', 'border:1px solid #cbd5e1',
+    'border-radius:999px', 'padding:6px 12px', 'font-size:13px',
+    'font-weight:700', 'box-shadow:0 2px 8px rgba(0,0,0,.12)', 'cursor:pointer'
+  ].join(';');
+  backBtn.addEventListener('click', function () {
+    if (closeOpenModals()) return;
+    if (history.length > 1) history.back();
+  });
+
+  // =========================
+  // 2. מיפוי חברתי (5 חברים + כרטיסייה + מפה כיתיתית)
+  // =========================
+  const STORAGE_KEY = 'sm_social_mapping_v2';
+
+  function loadAll() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); }
+    catch (_) { return {}; }
+  }
+  function saveAll(data) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  }
+
+  function detectStudents() {
+    const names = new Set();
+    document.querySelectorAll('table tr td:first-child, [data-student-name], .student-name').forEach(el => {
+      const txt = (el.getAttribute('data-student-name') || el.textContent || '').trim();
+      if (txt && txt.length >= 2 && txt.length <= 40 && !/שם|תלמיד|כיתה|ציון/i.test(txt)) {
+        names.add(txt);
+      }
+    });
+    if (window.appState && Array.isArray(window.appState.students)) {
+      window.appState.students.forEach(s => {
+        const n = typeof s === 'string' ? s : (s && (s.name || s.fullName));
+        if (n) names.add(String(n).trim());
+      });
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'he'));
+  }
+
+  function analyzeClass(cmap) {
+    const students = Array.from(new Set([
+      ...Object.keys(cmap || {}),
+      ...Object.values(cmap || {}).flatMap(v => v.friends || [])
+    ]));
+
+    const incoming = {};
+    const mutual = {};
+    students.forEach(s => { incoming[s] = []; mutual[s] = []; });
+
+    students.forEach(s => {
+      const friends = (cmap[s] && cmap[s].friends) || [];
+      friends.forEach(f => {
+        if (!incoming[f]) incoming[f] = [];
+        incoming[f].push(s);
+        const fFriends = (cmap[f] && cmap[f].friends) || [];
+        if (fFriends.includes(s)) {
+          if (!mutual[s].includes(f)) mutual[s].push(f);
+        }
+      });
+    });
+
+    function getStatus(s) {
+      const inCount = (incoming[s] || []).length;
+      const mutCount = (mutual[s] || []).length;
+      if (inCount === 0) return { label: 'בודד / ללא בחירות נכנסות', color: '#b91c1c', bg: '#fef2f2' };
+      if (inCount >= 4 || mutCount >= 3) return { label: 'מוביל חברתי מרכזי', color: '#15803d', bg: '#f0fdf4' };
+      if (mutCount >= 1) return { label: 'משולב היטב (יש הדדיות)', color: '#1d4ed8', bg: '#eff6ff' };
+      return { label: 'בחירה חד-כיוונית (לחזק קשר)', color: '#b45309', bg: '#fffbeb' };
+    }
+
+    return { students, incoming, mutual, getStatus };
+  }
+
+  function renderMapSVG(cmap, selectedStudent, onSelect) {
+    const { students, incoming, mutual } = analyzeClass(cmap);
+    const wrap = document.getElementById('sm-map-container');
+    if (!wrap) return;
+
+    if (!students.length) {
+      wrap.innerHTML = '<div style="color:#64748b;padding:18px;text-align:center;">הזן תלמידים וחברים קרובים כדי לראות מפה כיתיתית.</div>';
+      return;
+    }
+
+    const w = 680, h = 420, cx = w / 2, cy = h / 2;
+    const radius = Math.min(w, h) * 0.36;
+    const pos = {};
+    students.forEach((s, i) => {
+      const angle = (2 * Math.PI * i) / students.length - Math.PI / 2;
+      pos[s] = { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) };
+    });
+
+    let lines = '';
+    students.forEach(s => {
+      const friends = (cmap[s] && cmap[s].friends) || [];
+      friends.forEach(f => {
+        if (!pos[f]) return;
+        const isMutual = (cmap[f] && cmap[f].friends || []).includes(s);
+        if (isMutual && s > f) return; // צייר קו הדדי פעם אחת
+        const p1 = pos[s], p2 = pos[f];
+        const highlight = selectedStudent === s || selectedStudent === f;
+        lines += `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}"
+          stroke="${isMutual ? '#16a34a' : '#94a3b8'}"
+          stroke-width="${highlight ? (isMutual ? 3.5 : 2.5) : (isMutual ? 2.2 : 1.2)}"
+          stroke-dasharray="${isMutual ? '' : '4,4'}" opacity="${highlight ? 0.95 : 0.65}" />`;
+      });
+    });
+
+    let nodes = '';
+    students.forEach(s => {
+      const p = pos[s];
+      const inCount = (incoming[s] || []).length;
+      const isSelected = s === selectedStudent;
+      const fill = inCount === 0 ? '#ef4444' : (isSelected ? '#1d4ed8' : '#0f172a');
+      nodes += `
+        <g data-node="${s.replace(/"/g, '&quot;')}" style="cursor:pointer;">
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${isSelected ? 22 : 18}" fill="${fill}" stroke="#fff" stroke-width="2.5" />
+          <text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">${inCount}</text>
+          <text x="${p.x.toFixed(1)}" y="${(p.y + 34).toFixed(1)}" text-anchor="middle" fill="#0f172a" font-size="11" font-weight="600">${s.slice(0, 14)}</text>
+        </g>`;
+    });
+
+    wrap.innerHTML = `
+      <div style="font-size:12px;color:#475569;margin-bottom:6px;display:flex;gap:14px;flex-wrap:wrap;">
+        <span><strong style="color:#16a34a;">—</strong> חברות הדדית</span>
+        <span><strong style="color:#94a3b8;">- -</strong> בחירה חד-כיוונית</span>
+        <span><strong style="color:#ef4444;">●</strong> ללא בחירות נכנסות</span>
+        <span>המספר בעיגול = כמה בחרו בתלמיד</span>
+      </div>
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+        ${lines}
+        ${nodes}
+      </svg>
+    `;
+
+    wrap.querySelectorAll('g[data-node]').forEach(g => {
+      g.addEventListener('click', () => onSelect(g.getAttribute('data-node')));
+    });
+  }
+
+  function buildUI() {
+    if (document.getElementById('sm-social-modal')) return;
+
+    // כפתור נפרד וברור למיפוי חברתי
+    const fab = document.createElement('button');
+    fab.id = 'sm-social-fab';
+    fab.type = 'button';
+    fab.textContent = 'מיפוי חברתי';
+    fab.style.cssText = [
+      'position:fixed', 'bottom:16px', 'left:16px', 'z-index:9998',
+      'background:#1d4ed8', 'color:#fff', 'border:none', 'border-radius:999px',
+      'padding:11px 18px', 'font-size:14px', 'font-weight:700',
+      'box-shadow:0 6px 18px rgba(29,78,216,.35)', 'cursor:pointer'
+    ].join(';');
+    document.body.appendChild(fab);
+
+    const modal = document.createElement('div');
+    modal.id = 'sm-social-modal';
+    modal.dir = 'rtl';
+    modal.style.cssText = [
+      'display:none', 'position:fixed', 'inset:0', 'z-index:10000',
+      'background:rgba(15,23,42,.58)', 'padding:12px', 'overflow:auto'
+    ].join(';');
+
+    modal.innerHTML = `
+      <div style="max-width:780px;margin:14px auto;background:#fff;border-radius:16px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.28);font-family:Heebo,Assistant,sans-serif;">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:10px;">
+          <h2 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">מיפוי חברתי כיתתי</h2>
+          <button id="sm-social-close" type="button" style="border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;padding:5px 12px;cursor:pointer;">סגור</button>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center;">
+          <input id="sm-class-id" type="text" value="כיתה-ו" style="border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;width:140px;">
+          <button data-tab="form" class="sm-tab" type="button" style="background:#0f172a;color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">הזנת 5 חברים</button>
+          <button data-tab="card" class="sm-tab" type="button" style="background:#e2e8f0;color:#0f172a;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">כרטיסיית תלמיד</button>
+          <button data-tab="map" class="sm-tab" type="button" style="background:#e2e8f0;color:#0f172a;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">מפה כיתיתית</button>
+        </div>
+
+        <!-- טאב 1: הזנת 5 חברים -->
+        <div id="sm-tab-form" style="margin-top:14px;">
+          <label style="font-size:13px;font-weight:700;color:#334155;">שם התלמיד/ה</label>
+          <input id="sm-student-input" list="sm-students-list" placeholder="בחר או הקלד שם תלמיד" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px;margin:4px 0 12px;">
+          <datalist id="sm-students-list"></datalist>
+
+          <div style="font-size:13px;font-weight:700;color:#334155;margin-bottom:6px;">5 חברים קרובים (עד 5)</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;">
+            <input class="sm-friend" list="sm-students-list" placeholder="חבר 1" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;">
+            <input class="sm-friend" list="sm-students-list" placeholder="חבר 2" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;">
+            <input class="sm-friend" list="sm-students-list" placeholder="חבר 3" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;">
+            <input class="sm-friend" list="sm-students-list" placeholder="חבר 4" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;">
+            <input class="sm-friend" list="sm-students-list" placeholder="חבר 5" style="border:1px solid #cbd5e1;border-radius:8px;padding:8px;">
+          </div>
+
+          <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap;">
+            <button id="sm-save-friends" type="button" style="background:#1d4ed8;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;cursor:pointer;">שמור והצג כרטיסייה</button>
+            <button id="sm-export-csv" type="button" style="background:#f8fafc;color:#0f172a;border:1px solid #cbd5e1;border-radius:8px;padding:9px 12px;cursor:pointer;">ייצוא CSV</button>
+            <span id="sm-save-msg" style="font-size:12px;color:#15803d;font-weight:600;"></span>
+          </div>
+        </div>
+
+        <!-- טאב 2: כרטיסיית מצב חברתי של תלמיד -->
+        <div id="sm-tab-card" style="display:none;margin-top:14px;">
+          <label style="font-size:13px;font-weight:700;color:#334155;">בחר תלמיד/ה לכרטיסייה</label>
+          <select id="sm-card-select" style="width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px;margin-top:4px;"></select>
+          <div id="sm-student-card" style="margin-top:12px;"></div>
+        </div>
+
+        <!-- טאב 3: מפה כיתיתית -->
+        <div id="sm-tab-map" style="display:none;margin-top:14px;">
+          <div id="sm-map-container"></div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    let activeTab = 'form';
+    let selectedStudent = '';
+
+    function getClassMap() {
+      const cid = (document.getElementById('sm-class-id').value || 'כיתה-ו').trim();
+      const all = loadAll();
+      return { cid, all, cmap: all[cid] || {} };
+    }
+
+    function setTab(tab) {
+      activeTab = tab;
+      ['form', 'card', 'map'].forEach(t => {
+        document.getElementById('sm-tab-' + t).style.display = t === tab ? 'block' : 'none';
+      });
+      document.querySelectorAll('.sm-tab').forEach(btn => {
+        const isAct = btn.getAttribute('data-tab') === tab;
+        btn.style.background = isAct ? '#0f172a' : '#e2e8f0';
+        btn.style.color = isAct ? '#fff' : '#0f172a';
+      });
+      refreshAll();
+    }
+
+    function refreshAll() {
+      const { cmap } = getClassMap();
+      const detected = detectStudents();
+      const { students, incoming, mutual, getStatus } = analyzeClass(cmap);
+      const combined = Array.from(new Set([...detected, ...students])).sort((a, b) => a.localeCompare(b, 'he'));
+
+      document.getElementById('sm-students-list').innerHTML =
+        combined.map(n => `<option value="${n.replace(/"/g, '&quot;')}"></option>`).join('');
+
+      const sel = document.getElementById('sm-card-select');
+      const currentSel = selectedStudent || combined[0] || '';
+      sel.innerHTML = combined.map(n => `<option value="${n.replace(/"/g, '&quot;')}" ${n === currentSel ? 'selected' : ''}>${n}</option>`).join('');
+      if (currentSel) selectedStudent = currentSel;
+
+      // כרטיסייה
+      const cardEl = document.getElementById('sm-student-card');
+      if (!selectedStudent) {
+        cardEl.innerHTML = '<div style="color:#64748b;">אין עדיין נתונים לתלמיד.</div>';
+      } else {
+        const st = getStatus(selectedStudent);
+        const myFriends = (cmap[selectedStudent] && cmap[selectedStudent].friends) || [];
+        const inList = incoming[selectedStudent] || [];
+        const mutList = mutual[selectedStudent] || [];
+
+        cardEl.innerHTML = `
+          <div style="border:1px solid #e2e8f0;border-radius:14px;padding:14px;background:${st.bg};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:17px;color:#0f172a;">${selectedStudent}</strong>
+              <span style="background:#fff;color:${st.color};border:1px solid ${st.color};border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;">${st.label}</span>
+            </div>
+            <div style="margin-top:10px;font-size:14px;line-height:1.7;">
+              <div><strong>5 חברים שציין:</strong> ${myFriends.length ? myFriends.join(', ') : 'לא הוזן'}</div>
+              <div><strong>בחרו בו (${inList.length}):</strong> ${inList.length ? inList.join(', ') : 'אף אחד עדיין'}</div>
+              <div><strong>חברות הדדית (${mutList.length}):</strong> ${mutList.length ? mutList.join(', ') : 'אין עדיין'}</div>
+            </div>
+          </div>
+        `;
+      }
+
+      // מפה כיתיתית
+      renderMapSVG(cmap, selectedStudent, (clickedName) => {
+        selectedStudent = clickedName;
+        setTab('card');
+      });
+    }
+
+    fab.addEventListener('click', () => {
+      modal.style.display = 'block';
+      pushAppStep('social');
+      setTab('form');
+    });
+
+    document.getElementById('sm-social-close').addEventListener('click', () => {
+      modal.style.display = 'none';
+    });
+
+    document.querySelectorAll('.sm-tab').forEach(btn => {
+      btn.addEventListener('click', () => setTab(btn.getAttribute('data-tab')));
+    });
+
+    document.getElementById('sm-class-id').addEventListener('change', refreshAll);
+    document.getElementById('sm-card-select').addEventListener('change', (e) => {
+      selectedStudent = e.target.value;
+      refreshAll();
+    });
+
+    document.getElementById('sm-save-friends').addEventListener('click', () => {
+      const student = (document.getElementById('sm-student-input').value || '').trim();
+      if (!student) return;
+      const inputs = Array.from(document.querySelectorAll('.sm-friend'));
+      const friends = Array.from(new Set(
+        inputs.map(i => i.value.trim()).filter(v => v && v !== student)
+      )).slice(0, 5);
+
+      const { cid, all, cmap } = getClassMap();
+      cmap[student] = { friends, updatedAt: new Date().toISOString() };
+      all[cid] = cmap;
+      saveAll(all);
+
+      selectedStudent = student;
+      inputs.forEach(i => { i.value = ''; });
+      document.getElementById('sm-save-msg').textContent = 'נשמר!';
+      setTimeout(() => { const m = document.getElementById('sm-save-msg'); if (m) m.textContent = ''; }, 1800);
+      setTab('card');
+    });
+
+    document.getElementById('sm-export-csv').addEventListener('click', () => {
+      const { cid, cmap } = getClassMap();
+      const lines = ['כיתה,תלמיד,חבר_1,חבר_2,חבר_3,חבר_4,חבר_5'];
+      Object.entries(cmap).forEach(([student, info]) => {
+        const f = info.friends || [];
+        lines.push(`"${cid}","${student}","${f[0] || ''}","${f[1] || ''}","${f[2] || ''}","${f[3] || ''}","${f[4] || ''}"`);
+      });
+      const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `social-${cid}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    document.body.appendChild(backBtn);
+    buildUI();
+  });
+})();
+                             </script>
 </body>
 </html>
