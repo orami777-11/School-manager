@@ -1884,5 +1884,19 @@ async function nadd(){const t=$('pn-t').value.trim();if(!t||!K)return;try{await 
 async function ndone(id,v){try{await setDoc(doc(fs,`classes/${K.cid}/pnotes/${id}`),{done:v},{merge:true});notes()}catch(e){toast('לא ניתן לעדכן','error')}}
 window.FB={school:showSchool,open:(c,own)=>openClass(c,own?true:U.role==='admin'),out:logout,users,addU,rm,reqs,ok:okReq,no:noReq,ann,notes,nadd,ndone,flt:v=>{flt=v;drawSchool()}};
 </script>
+    <script>
+(function () {
+  const fixLogos = () => {
+    document.querySelectorAll('img').forEach(img => {
+      const hint = ((img.alt || '') + ' ' + (img.id || '') + ' ' + (img.className || '')).toLowerCase();
+      if (hint.includes('logo') || hint.includes('לוגו') || img.closest('[class*="logo"], [id*="logo"]')) {
+        img.src = './logo.png.jpg';
+      }
+    });
+  };
+  window.addEventListener('DOMContentLoaded', fixLogos);
+  setTimeout(fixLogos, 1200);
+})();
+    </script>
 </body>
 </html>
